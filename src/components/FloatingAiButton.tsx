@@ -7,6 +7,8 @@ interface FloatingAiButtonProps {
   availableTags: Tag[];
   accessToken: string | null;
   geminiApiKey?: string;
+  aiSystemPrompt?: string;
+  geminiModel?: string;
   onPrefillLog: (tags: string[], description: string) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -15,6 +17,8 @@ export const FloatingAiButton: React.FC<FloatingAiButtonProps> = ({
   availableTags,
   accessToken,
   geminiApiKey,
+  aiSystemPrompt,
+  geminiModel,
   onPrefillLog,
   showToast,
 }) => {
@@ -88,7 +92,9 @@ export const FloatingAiButton: React.FC<FloatingAiButtonProps> = ({
               mimeType,
               availableTags,
               accessToken,
-              geminiApiKey
+              geminiApiKey,
+              aiSystemPrompt,
+              geminiModel
             );
 
             onPrefillLog(result.tags, result.description);

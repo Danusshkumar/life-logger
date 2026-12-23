@@ -1,4 +1,4 @@
-import type { LogEntry, Tag } from '../types';
+import type { LogEntry, Tag, CategoryMapperData } from '../types';
 
 const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -447,4 +447,193 @@ export const updateLogEntry = async (
     console.error('Error updating log entry:', error);
     throw error;
   }
+};
+
+const CATEGORY_MAPPER_TAB = 'CategoryMapper';
+const CATEGORY_MAPPER_HEADERS = [
+  'vendor',
+  'is_indexed',
+  'category',
+  'title',
+  'description',
+  'frequency',
+  'last_seen',
+];
+
+const parseBooleanCell = (val: any): boolean => {
+  if (typeof val === 'boolean') return val;
+  const str = String(val ?? '').trim().toLowerCase();
+  return str === 'true' || str === '1' || str === 'yes';
+};
+
+// Fetch CategoryMapper strictly from existing 'CategoryMapper' sheet tab (throws if missing)
+export const fetchCategoryMapper = async (
+  spreadsheetId: string,
+  token: string
+): Promise<CategoryMapperData> => {
+  const existingTabs = await fetchWorkbookMetadata(spreadsheetId, token);
+  if (!existingTabs.includes(CATEGORY_MAPPER_TAB)) {
+    throw new ConventionError(
+      `Missing '${CATEGORY_MAPPER_TAB}' sheet tab!`,
+      `Please create a tab named '${CATEGORY_MAPPER_TAB}' manually with Row 1 headers: ${CATEGORY_MAPPER_HEADERS.join(' | ')}`
+    );
+  }
+
+  const range = encodeURIComponent(`'${CATEGORY_MAPPER_TAB}'!A1:G2000`);
+  const response = await fetch(
+    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error?.message || `Failed to read '${CATEGORY_MAPPER_TAB}' sheet.`);
+  }
+
+  const data = await response.json();
+  const rows: any[][] = data.values || [];
+  const headers = (rows[0] || []).map((h: any) => String(h || '').trim());
+
+  const headersMatch = CATEGORY_MAPPER_HEADERS.every(
+    (expected, idx) => headers[idx] === expected
+  );
+
+  if (!headersMatch) {
+    throw new ConventionError(
+      `Invalid '${CATEGORY_MAPPER_TAB}' headers!`,
+      `Row 1 MUST be exact: ${CATEGORY_MAPPER_HEADERS.join(' | ')}. Found: [${headers.join(' | ') || 'Empty'}].`
+    );
+  }
+
+  const result: CategoryMapperData = {};
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const vendor = String(row[0] || '').trim();
+    if (!vendor) continue;
+
+    const rawLastSeen = String(row[6] || '').trim();
+    const lastSeen = normalizeDateString(rawLastSeen) || rawLastSeen;
+
+    result[vendor] = {
+      is_indexed: parseBooleanCell(row[1]),
+      category: String(row[2] || '').trim(),
+      title: String(row[3] || '').trim(),
+      description: String(row[4] || '').trim(),
+      frequency: Number(row[5]) || 1,
+      last_seen: lastSeen,
+    };
+  }
+
+  return result;
+};
+
+// Save CategoryMapper back to existing 'CategoryMapper' sheet tab (throws if missing)
+export const saveCategoryMapper = async (
+  spreadsheetId: string,
+  mapperData: CategoryMapperData,
+  token: string
+): Promise<void> => {
+  const existingTabs = await fetchWorkbookMetadata(spreadsheetId, token);
+  if (!existingTabs.includes(CATEGORY_MAPPER_TAB)) {
+    throw new ConventionError(
+      `Missing '${CATEGORY_MAPPER_TAB}' sheet tab!`,
+      `Please create a tab named '${CATEGORY_MAPPER_TAB}' manually with Row 1 headers: ${CATEGORY_MAPPER_HEADERS.join(' | ')}`
+    );
+  }
+
+  const clearRange = encodeURIComponent(`'${CATEGORY_MAPPER_TAB}'!A2:G2000`);
+  const clearRes = await fetch(`${BASE_URL}/${spreadsheetId}/values/${clearRange}:clear`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  if (!clearRes.ok) {
+    const err = await clearRes.json().catch(() => ({}));
+    throw new Error(err.error?.message || `Failed to clear '${CATEGORY_MAPPER_TAB}' rows.`);
+  }
+
+  const entries = Object.entries(mapperData);
+  if (entries.length === 0) return;
+
+  const values = entries.map(([vendor, m]) => [
+    vendor,
+    Boolean(m.is_indexed),
+    m.category || '',
+    m.title || '',
+    m.description || '',
+    Number(m.frequency) || 1,
+    m.last_seen || '',
+  ]);
+
+  const updateRange = encodeURIComponent(`'${CATEGORY_MAPPER_TAB}'!A2:G${entries.length + 1}`);
+  const updateRes = await fetch(
+    `${BASE_URL}/${spreadsheetId}/values/${updateRange}?valueInputOption=RAW`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values }),
+    }
+  );
+
+  if (!updateRes.ok) {
+    const err = await updateRes.json().catch(() => ({}));
+    throw new Error(err.error?.message || `Failed to save '${CATEGORY_MAPPER_TAB}' sheet.`);
+  }
+};
+
+const APP_CONFIG_TAB = 'AppConfig';
+const APP_CONFIG_HEADERS = ['key', 'value'];
+
+// Fetch AppConfig key-value pairs strictly from existing 'AppConfig' sheet tab
+export const fetchAppConfig = async (
+  spreadsheetId: string,
+  token: string
+): Promise<Record<string, string>> => {
+  const existingTabs = await fetchWorkbookMetadata(spreadsheetId, token);
+  if (!existingTabs.includes(APP_CONFIG_TAB)) {
+    throw new ConventionError(
+      `Missing '${APP_CONFIG_TAB}' sheet tab!`,
+      `Please create a tab named '${APP_CONFIG_TAB}' manually with Row 1 headers: ${APP_CONFIG_HEADERS.join(' | ')}`
+    );
+  }
+
+  const range = encodeURIComponent(`'${APP_CONFIG_TAB}'!A1:B200`);
+  const response = await fetch(
+    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error?.message || `Failed to read '${APP_CONFIG_TAB}' sheet.`);
+  }
+
+  const data = await response.json();
+  const rows: any[][] = data.values || [];
+  const headers = (rows[0] || []).map((h: any) => String(h || '').trim());
+
+  if (headers[0] !== 'key' || headers[1] !== 'value') {
+    throw new ConventionError(
+      `Invalid '${APP_CONFIG_TAB}' headers!`,
+      `Row 1 MUST be exact: key | value. Found: [${headers.join(' | ') || 'Empty'}].`
+    );
+  }
+
+  const configMap: Record<string, string> = {};
+  for (let i = 1; i < rows.length; i++) {
+    const k = String(rows[i][0] || '').trim();
+    if (!k) continue;
+    configMap[k] = String(rows[i][1] ?? '');
+  }
+  return configMap;
 };

@@ -266,7 +266,7 @@ export const TagsView: React.FC<TagsViewProps> = ({
               <label className="block text-xs font-bold text-slate-300 mb-1">Tag Name</label>
               <input
                 type="text"
-                placeholder="e.g. gym, reading, leetcode"
+                placeholder="e.g. gym, reading, journaling"
                 value={tagName}
                 onChange={(e) => {
                   setTagName(e.target.value);

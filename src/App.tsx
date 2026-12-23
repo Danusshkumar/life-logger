@@ -26,6 +26,7 @@ import {
   updateLogEntry,
   appendTagToMaster,
   updateAllTagsInMaster,
+  fetchAppConfig,
   ConventionError,
 } from './services/googleSheets';
 import { Calendar, History, BookOpen, AlertTriangle } from 'lucide-react';
@@ -164,6 +165,7 @@ export default function App() {
 
   const [tags, setTags] = useState<Tag[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [appConfig, setAppConfig] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -245,12 +247,14 @@ export default function App() {
     setIsLoading(true);
     setErrorModal(null);
     try {
-      const [fetchedTags, fetchedLogs] = await Promise.all([
+      const [fetchedTags, fetchedLogs, fetchedAppConfig] = await Promise.all([
         fetchTags(config.spreadsheetId, accessToken),
         fetchLogEntries(config.spreadsheetId, config.sheetYear, accessToken),
+        fetchAppConfig(config.spreadsheetId, accessToken).catch(() => ({})),
       ]);
       setTags(fetchedTags);
       setLogs(fetchedLogs);
+      setAppConfig(fetchedAppConfig);
     } catch (error: any) {
       console.error('Data load error:', error);
       if (error instanceof ConventionError) {
@@ -551,9 +555,11 @@ export default function App() {
           />
         )}
 
-        {/* Tab 6: Category Mapper (JSON Editor for Automate) */}
+        {/* Tab 6: Category Mapper (Google Sheet Sync) */}
         {activeTab === 'mapper' && (
           <CategoryMapperView
+            spreadsheetId={config.spreadsheetId}
+            accessToken={accessToken}
             onBack={() => navigateToTab('docs')}
             showToast={showToast}
           />
@@ -566,6 +572,8 @@ export default function App() {
           availableTags={tags}
           accessToken={accessToken}
           geminiApiKey={geminiApiKey}
+          aiSystemPrompt={appConfig.ai_system_prompt}
+          geminiModel={appConfig.gemini_model}
           onPrefillLog={(aiTags, aiDescription) => {
             setSelectedTags(aiTags);
             setDescription(aiDescription);

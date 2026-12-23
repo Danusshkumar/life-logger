@@ -1,18 +1,14 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   ArrowLeft,
   FileCode2,
-  FolderOpen,
   Plus,
   Search,
   Edit3,
   Trash2,
   X,
   AlertCircle,
-  FilePlus2,
   FileText,
-  Copy,
-  Check,
   Zap,
   Undo2,
   SlidersHorizontal,
@@ -21,10 +17,14 @@ import {
   Eraser,
   Sparkles,
   Save,
+  RefreshCw,
 } from 'lucide-react';
 import type { CategoryMapperData, VendorMapping } from '../types';
+import { fetchCategoryMapper, saveCategoryMapper } from '../services/googleSheets';
 
 interface CategoryMapperViewProps {
+  spreadsheetId: string;
+  accessToken: string | null;
   onBack?: () => void;
   showToast?: (message: string, type?: 'success' | 'error') => void;
 }
@@ -49,19 +49,18 @@ const getRelativeDaysText = (dateString: string): string => {
 };
 
 export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
+  spreadsheetId,
+  accessToken,
   onBack,
   showToast = (msg) => alert(msg),
 }) => {
-  // File state
+  // Google Sheet state
   const [data, setData] = useState<CategoryMapperData>({});
-  const [isFileLoaded, setIsFileLoaded] = useState<boolean>(false);
-  const [fileName, setFileName] = useState<string>('category_mapper.json');
-  const [hasFileHandle, setHasFileHandle] = useState<boolean>(false);
+  const [isLoaded, setIsLoaded] = useState<boolean>(false);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<{ title: string; details?: string } | null>(null);
   const [isDirty, setIsDirty] = useState<boolean>(false);
-  const [copiedJson, setCopiedJson] = useState<boolean>(false);
-
-  const fileHandleRef = useRef<any>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Active Tab: 'mapped' | 'inbox' | 'prune'
   const [activeTab, setActiveTab] = useState<TabType>('mapped');
@@ -112,168 +111,59 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
     };
   }, [data]);
 
-  // Strict parser
-  const parseJsonToSchema = (parsed: any): CategoryMapperData => {
-    const result: CategoryMapperData = {};
-
-    Object.entries(parsed).forEach(([key, val]: [string, any]) => {
-      if (val && typeof val === 'object') {
-        result[key.trim()] = {
-          is_indexed: Boolean(val.is_indexed),
-          category: String(val.category || '').trim(),
-          title: String(val.title || '').trim(),
-          description: String(val.description || '').trim(),
-          frequency: Number(val.frequency) || 1,
-          last_seen: String(val.last_seen || '').trim(),
-        };
-      }
-    });
-    return result;
-  };
-
-  // Open file with File System Access API
-  const handleOpenFile = async () => {
-    if ('showOpenFilePicker' in window) {
-      try {
-        const [handle] = await (window as any).showOpenFilePicker({
-          types: [
-            {
-              description: 'JSON Files',
-              accept: { 'application/json': ['.json'] },
-            },
-          ],
-          multiple: false,
-        });
-
-        const file = await handle.getFile();
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          showToast('JSON must be an object with vendor keys.', 'error');
-          return;
-        }
-
-        const normalized = parseJsonToSchema(parsed);
-        fileHandleRef.current = handle;
-        setHasFileHandle(true);
-        setFileName(file.name);
-        setData(normalized);
-        setIsFileLoaded(true);
-        setIsDirty(false);
-        showToast(`Loaded ${Object.keys(normalized).length} vendors from ${file.name}!`, 'success');
-      } catch (err: any) {
-        if (err.name !== 'AbortError') {
-          console.error('File pick error:', err);
-          showToast('Failed to open file. Please verify JSON format.', 'error');
-        }
-      }
-    } else {
-      fileInputRef.current?.click();
+  // Load CategoryMapper from Google Sheets
+  const loadFromSheet = useCallback(async () => {
+    if (!spreadsheetId || !accessToken) {
+      setIsLoaded(false);
+      setLoadError({
+        title: !accessToken ? 'Google Sign-In Required' : 'Spreadsheet ID Missing',
+        details: !accessToken
+          ? 'Please sign in with Google in the Header or Hub tab to load CategoryMapper.'
+          : 'Please configure your Google Spreadsheet ID in the Hub tab.',
+      });
+      return;
     }
-  };
 
-  // Fallback file input change handler
-  const handleFallbackFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+    setIsLoading(true);
+    setLoadError(null);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        showToast('JSON must be an object with vendor keys.', 'error');
-        return;
-      }
-
-      const normalized = parseJsonToSchema(parsed);
-      setFileName(file.name);
-      setData(normalized);
-      setIsFileLoaded(true);
-      setHasFileHandle(false);
+      const sheetData = await fetchCategoryMapper(spreadsheetId, accessToken);
+      setData(sheetData);
+      setIsLoaded(true);
       setIsDirty(false);
-      showToast(`Loaded ${Object.keys(normalized).length} vendors from ${file.name}!`, 'success');
-    } catch (err) {
-      console.error('File read error:', err);
-      showToast('Invalid JSON file format.', 'error');
+    } catch (err: any) {
+      setIsLoaded(false);
+      setLoadError({
+        title: err.message || 'Failed to load CategoryMapper',
+        details: err.details,
+      });
     } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setIsLoading(false);
     }
-  };
+  }, [spreadsheetId, accessToken]);
 
-  // Create empty file
-  const handleCreateNewFile = () => {
-    setData({});
-    setFileName('category_mapper.json');
-    fileHandleRef.current = null;
-    setHasFileHandle(false);
-    setIsFileLoaded(true);
-    setIsDirty(true);
-    showToast('Created new empty mapping file.', 'success');
-  };
+  useEffect(() => {
+    loadFromSheet();
+  }, [loadFromSheet]);
 
-  // Save directly to device file
-  const handleSaveFile = async () => {
-    const jsonString = JSON.stringify(data, null, 2);
-
-    if (hasFileHandle && fileHandleRef.current) {
-      try {
-        const writable = await fileHandleRef.current.createWritable();
-        await writable.write(jsonString);
-        await writable.close();
-        setIsDirty(false);
-        showToast(`Saved to ${fileName}!`, 'success');
-        return;
-      } catch (err: any) {
-        console.warn('Direct file write failed, trying Save As:', err);
-      }
+  // Save directly to Google Sheets 'CategoryMapper' tab
+  const handleSaveToSheet = async () => {
+    if (!spreadsheetId || !accessToken) {
+      showToast('Sign in with Google and configure Spreadsheet ID first.', 'error');
+      return;
     }
 
-    if ('showSaveFilePicker' in window) {
-      try {
-        const handle = await (window as any).showSaveFilePicker({
-          suggestedName: fileName || 'category_mapper.json',
-          types: [
-            {
-              description: 'JSON Files',
-              accept: { 'application/json': ['.json'] },
-            },
-          ],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(jsonString);
-        await writable.close();
-        fileHandleRef.current = handle;
-        setHasFileHandle(true);
-        setFileName(handle.name);
-        setIsDirty(false);
-        showToast(`Saved to ${handle.name}!`, 'success');
-        return;
-      } catch (err: any) {
-        if (err.name === 'AbortError') return;
-      }
+    setIsSaving(true);
+    try {
+      await saveCategoryMapper(spreadsheetId, data, accessToken);
+      setIsDirty(false);
+      showToast('Saved CategoryMapper to Google Sheets!', 'success');
+    } catch (err: any) {
+      console.error('Save CategoryMapper failed:', err);
+      showToast(err.message || 'Failed to save CategoryMapper to Google Sheets.', 'error');
+    } finally {
+      setIsSaving(false);
     }
-
-    // Fallback download
-    const blob = new Blob([jsonString], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName || 'category_mapper.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    setIsDirty(false);
-    showToast(`Saved ${fileName}!`, 'success');
-  };
-
-  // Copy full JSON to clipboard
-  const handleCopyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify(data, null, 2));
-    setCopiedJson(true);
-    showToast('JSON copied to clipboard!', 'success');
-    setTimeout(() => setCopiedJson(false), 2000);
   };
 
   // Handle Sort button click: toggle asc/desc if already active
@@ -655,15 +545,6 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-28 animate-in fade-in duration-200 text-slate-100 font-sans">
-      {/* Hidden File Input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".json"
-        onChange={handleFallbackFileSelect}
-        className="hidden"
-      />
-
       {/* Top Header Card */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between gap-3">
         <div className="flex items-center space-x-3 min-w-0">
@@ -684,71 +565,46 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
               Category Mapper
             </h2>
             <p className="text-xs text-slate-400 truncate">
-              Cashew transaction notification vendor dictionary
+              Google Sheets vendor dictionary
             </p>
           </div>
         </div>
-
-        {isFileLoaded && (
-          <button
-            type="button"
-            onClick={handleCopyJson}
-            title="Copy full JSON"
-            className="flex items-center space-x-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold rounded-xl border border-slate-700 shadow-sm transition-all cursor-pointer shrink-0"
-          >
-            {copiedJson ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-400" />
-                <span className="hidden sm:inline">Copied!</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4 text-slate-400" />
-                <span className="hidden sm:inline">Copy JSON</span>
-              </>
-            )}
-          </button>
-        )}
       </div>
 
-      {/* STATE 1: NO FILE OPENED */}
-      {!isFileLoaded ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 sm:p-12 shadow-xl text-center space-y-5">
-          <div className="w-16 h-16 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400 shadow-inner">
-            <FolderOpen className="w-8 h-8" />
+      {/* STATE 1: LOADING OR ERROR */}
+      {isLoading ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 shadow-xl text-center space-y-3">
+          <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin mx-auto" />
+          <p className="text-sm font-bold text-white">Loading CategoryMapper from Google Sheets...</p>
+        </div>
+      ) : !isLoaded ? (
+        <div className="bg-slate-900 border border-rose-500/30 rounded-2xl p-8 shadow-xl text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center mx-auto text-rose-400">
+            <AlertCircle className="w-7 h-7" />
           </div>
-
-          <div className="max-w-md mx-auto space-y-2">
-            <h3 className="text-lg font-bold text-white tracking-tight">
-              No Mapping File Opened
+          <div className="max-w-md mx-auto space-y-1.5">
+            <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
+              {loadError?.title || 'Unable to Load CategoryMapper'}
             </h3>
-            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed font-medium">
-              Open your Cashew mapping file to review mapped vendors, organize inbox discoveries, and bulk prune inactive entries.
-            </p>
+            {loadError?.details && (
+              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                {loadError.details}
+              </p>
+            )}
           </div>
-
-          <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
-            <button
-              onClick={handleOpenFile}
-              className="flex items-center space-x-2 px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold rounded-xl shadow-lg shadow-indigo-600/20 transition-all active:scale-95 cursor-pointer"
-            >
-              <FolderOpen className="w-4 h-4" />
-              <span>Open JSON File</span>
-            </button>
-
-            <button
-              onClick={handleCreateNewFile}
-              className="flex items-center space-x-2 px-5 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-sm font-semibold rounded-xl border border-slate-700 transition-all active:scale-95 cursor-pointer"
-            >
-              <FilePlus2 className="w-4 h-4 text-slate-400" />
-              <span>Create Empty Mapping</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={loadFromSheet}
+            className="inline-flex items-center space-x-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer active:scale-95"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Retry</span>
+          </button>
         </div>
       ) : (
         /* STATE 2: ACTIVE WORKSPACE */
         <>
-          {/* File Status Bar (Compact Save button on far right) */}
+          {/* Sheet Status Bar (Compact Save button on far right) */}
           <div
             className={`border rounded-2xl p-3 sm:p-3.5 shadow-sm transition-all ${
               isDirty
@@ -769,23 +625,9 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
                 </div>
 
                 <div className="min-w-0">
-                  {/* Plain text when dirty; editable input only when cleanly saved */}
-                  {isDirty ? (
-                    <span className="text-sm sm:text-base font-bold text-white truncate max-w-[160px] sm:max-w-md block">
-                      {fileName}
-                    </span>
-                  ) : (
-                    <input
-                      type="text"
-                      value={fileName}
-                      onChange={(e) => {
-                        setFileName(e.target.value);
-                        setIsDirty(true);
-                      }}
-                      title="Click to rename file"
-                      className="text-sm sm:text-base font-bold text-white bg-transparent border-b border-transparent hover:border-slate-700 focus:border-indigo-500 focus:outline-none transition-colors truncate max-w-[160px] sm:max-w-md block"
-                    />
-                  )}
+                  <span className="text-sm sm:text-base font-bold text-white truncate block">
+                    CategoryMapper
+                  </span>
 
                   <div className="flex items-center space-x-2 text-[11px] font-medium mt-0.5">
                     <span
@@ -805,15 +647,20 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
               {/* Compact Save Button on far right */}
               <button
                 type="button"
-                onClick={handleSaveFile}
-                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95 shrink-0 ml-auto shadow-sm ${
+                onClick={handleSaveToSheet}
+                disabled={isSaving}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95 shrink-0 ml-auto shadow-sm disabled:opacity-60 ${
                   isDirty
                     ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-600/30 ring-1 ring-amber-400/60'
                     : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/20'
                 }`}
               >
-                <Save className="w-3.5 h-3.5" />
-                <span>Save</span>
+                {isSaving ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{isSaving ? 'Saving...' : 'Save'}</span>
               </button>
             </div>
           </div>

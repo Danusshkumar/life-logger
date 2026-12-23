@@ -10,12 +10,22 @@ export interface AiExtractionResult {
  * Gemini 2.0 Flash natively transcribes the audio, extracts matching tags, and formats
  * a high-fidelity journal entry respecting user mood, tone, and complete event logging.
  */
+const DEFAULT_GENERIC_PROMPT = `Transcribe the voice note and return ONLY raw JSON matching:
+{
+  "tags": ["tag-name"],
+  "description": "Concise summary of the voice note"
+}
+Only pick tags from this list:
+{{TAGS_CONTEXT}}`;
+
 export const processAudioLogWithGemini = async (
   audioBase64: string,
   mimeType: string,
   availableTags: Tag[],
   _token?: string | null,
-  apiKey?: string
+  apiKey?: string,
+  customPrompt?: string,
+  modelName?: string
 ): Promise<AiExtractionResult> => {
   if (!audioBase64 || audioBase64.trim().length === 0) {
     throw new Error('No audio recorded.');
@@ -25,37 +35,11 @@ export const processAudioLogWithGemini = async (
     .map((t) => `- ${t.name}: ${t.description || 'General activity'}`)
     .join('\n');
 
-  const systemInstruction = `You are an intelligent, empathetic AI journaling assistant for Life Logger, a personal daily tracking app.
-Your task is to analyze the audio recording of the user's spoken voice note and produce a structured JSON response.
-
-### 1. STRICT TAG SELECTION RULES:
-- ONLY select tag names that exist in the TagsMaster list below.
-- NEVER invent, hallucinate, or assume tags that the user did not explicitly mention or perform.
-- If an activity was not clearly done or mentioned, do NOT add that tag.
-- If no tags match, return an empty array [].
-
-TagsMaster Available Tags:
-${tagsContext || '(No custom tags available)'}
-
-### 2. COMPLETE INFORMATION FIDELITY:
-- EVERY single detail the user spoke MUST be logged. Never omit, truncate, or drop information.
-- Specifically record:
-  * Conversations & people mentioned (e.g. "Spoke with [Person] about [Topic]")
-  * Information gathered or learned (e.g. "Took information regarding [Subject]")
-  * Tasks completed, events, meetings, places visited, and queued todos
-- Structure the log into clear, readable sentences or concise bullet items if multiple distinct topics were discussed.
-
-### 3. TONE & EMOTIONAL RECEPTIVITY:
-- Detect the emotional undertone and mood of the user's voice and words (e.g., energized, contemplative, stressed, grateful, exhausted, joyful, or neutral).
-- Adapt the voice and narrative tone of the description to authentically honor that emotion.
-- If the user explicitly specifies a mood, vibe, or mode (e.g. "feeling emotional", "preparing queue", "just a quick factual log"), adapt the description to match that exact perspective while keeping all facts completely accurate.
-
-### 4. OUTPUT FORMAT:
-Respond ONLY with a valid raw JSON object matching this exact schema, with no markdown code fences and no conversational filler:
-{
-  "tags": ["tag-name-1", "tag-name-2"],
-  "description": "Comprehensive, mood-attuned daily log capturing all details mentioned..."
-}`;
+  const template = customPrompt?.trim() ? customPrompt : DEFAULT_GENERIC_PROMPT;
+  const systemInstruction = template.replace(
+    '{{TAGS_CONTEXT}}',
+    tagsContext || '(No custom tags available)'
+  );
 
   const requestBody = {
     contents: [
@@ -84,7 +68,8 @@ Respond ONLY with a valid raw JSON object matching this exact schema, with no ma
     throw new Error('Missing Gemini API Key. Please paste your free API Key from aistudio.google.com in the Hub & Settings tab.');
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(keyToUse)}`;
+  const activeModel = modelName?.trim() || 'gemini-3.5-flash-lite';
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(keyToUse)}`;
 
   const response = await fetch(endpoint, {
     method: 'POST',
