@@ -145,8 +145,7 @@ export const TagsView: React.FC<TagsViewProps> = ({
           <TagIcon className="w-4.5 h-4.5 text-indigo-400" />
         </div>
         <div>
-          <h2 className="text-base font-bold text-white">TagsMaster Manager</h2>
-          <p className="text-xs text-slate-400">View, edit, and create custom tag badges</p>
+          <h2 className="text-base font-bold text-white">Tag Master</h2>
         </div>
       </div>
 

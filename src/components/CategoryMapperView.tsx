@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   ArrowLeft,
-  FileCode2,
+  Wallet,
   Plus,
   Search,
   Edit3,
@@ -16,15 +16,30 @@ import {
   Inbox as InboxIcon,
   Eraser,
   Sparkles,
-  Save,
   RefreshCw,
+  Mail,
+  Send,
 } from 'lucide-react';
 import type { CategoryMapperData, VendorMapping } from '../types';
-import { fetchCategoryMapper, saveCategoryMapper } from '../services/googleSheets';
+import {
+  fetchCategoryMapper,
+  saveCategoryMapper,
+  fetchAppConfig,
+  saveAppConfigValue,
+} from '../services/googleSheets';
+import {
+  syncGmailToMapper,
+  buildCashewBatch,
+  parsePointerTimestamp,
+  formatReadablePointer,
+  type CashewBatchPreview,
+} from '../services/gmailSync';
 
 interface CategoryMapperViewProps {
   spreadsheetId: string;
   accessToken: string | null;
+  appConfig: Record<string, string>;
+  onAppConfigChange?: (nextConfig: Record<string, string>) => void;
   onBack?: () => void;
   showToast?: (message: string, type?: 'success' | 'error') => void;
 }
@@ -81,17 +96,34 @@ const getRelativeDaysText = (dateString: string): string => {
   return `${Math.floor(diffDays / 365)}y ago`;
 };
 
+const formatPointerDisplay = (tsStr?: string): string => {
+  const num = parsePointerTimestamp(tsStr);
+  if (!num || num <= 0) return 'Not set';
+  return new Date(num).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+};
+
 export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
   spreadsheetId,
   accessToken,
+  appConfig: initialConfig,
+  onAppConfigChange,
   onBack,
   showToast = (msg) => alert(msg),
 }) => {
   // Google Sheet state
   const [data, setData] = useState<CategoryMapperData>({});
+  const [config, setConfig] = useState<Record<string, string>>(initialConfig);
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isSyncingMapper, setIsSyncingMapper] = useState<boolean>(false);
+  const [isSyncingCashew, setIsSyncingCashew] = useState<boolean>(false);
+  const [batchPreview, setBatchPreview] = useState<CashewBatchPreview | null>(null);
   const [loadError, setLoadError] = useState<{ title: string; details?: string } | null>(null);
   const [isDirty, setIsDirty] = useState<boolean>(false);
 
@@ -144,7 +176,13 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
     };
   }, [data]);
 
-  // Load CategoryMapper from Google Sheets
+  useEffect(() => {
+    if (Object.keys(initialConfig).length > 0) {
+      setConfig(initialConfig);
+    }
+  }, [initialConfig]);
+
+  // Load CategoryMapper from Google Sheets (runs only on spreadsheetId/accessToken change)
   const loadFromSheet = useCallback(async () => {
     if (!spreadsheetId || !accessToken) {
       setIsLoaded(false);
@@ -196,6 +234,87 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
       showToast(err.message || 'Failed to save CategoryMapper to Google Sheets.', 'error');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // Sync Gmail -> CategoryMapper
+  const handleSyncGmailToMapper = async () => {
+    if (!spreadsheetId || !accessToken) return;
+    setIsSyncingMapper(true);
+    try {
+      const result = await syncGmailToMapper(spreadsheetId, accessToken, config);
+      const [latestData, latestConfig] = await Promise.all([
+        fetchCategoryMapper(spreadsheetId, accessToken),
+        fetchAppConfig(spreadsheetId, accessToken).catch(() => ({
+          ...config,
+          mapper_last_ts: formatReadablePointer(result.newLastTs),
+        })),
+      ]);
+      setData(latestData);
+      setConfig(latestConfig);
+      onAppConfigChange?.(latestConfig);
+      setIsDirty(false);
+
+      if (result.parsedTransactions === 0) {
+        showToast('No new transactions found.', 'success');
+      } else {
+        showToast(
+          `Synced ${result.parsedTransactions} txns (${result.newVendorsAdded} new in Inbox)!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      console.error('Gmail -> Mapper sync failed:', err);
+      showToast(err.message || 'Failed to sync Gmail.', 'error');
+    } finally {
+      setIsSyncingMapper(false);
+    }
+  };
+
+  // Prepare Cashew Batch
+  const handlePrepareCashewBatch = async () => {
+    if (!spreadsheetId || !accessToken) return;
+    setIsSyncingCashew(true);
+    try {
+      const preview = await buildCashewBatch(spreadsheetId, accessToken, config);
+      setBatchPreview(preview);
+
+      if (preview.batchCount === 0 || !preview.url) {
+        if (preview.batchLastTs > parsePointerTimestamp(config.cashew_last_ts)) {
+          const readableTs = formatReadablePointer(preview.batchLastTs);
+          await saveAppConfigValue(spreadsheetId, 'cashew_last_ts', readableTs, accessToken);
+          const nextCfg = { ...config, cashew_last_ts: readableTs };
+          setConfig(nextCfg);
+          onAppConfigChange?.(nextCfg);
+        }
+        showToast('All transactions already synced to Cashew!', 'success');
+      } else {
+        showToast(
+          `Ready: ${preview.batchCount} txns (${preview.charLength} chars). Tap Send!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      console.error('Cashew batch prep failed:', err);
+      showToast(err.message || 'Failed to prepare Cashew batch.', 'error');
+    } finally {
+      setIsSyncingCashew(false);
+    }
+  };
+
+  // Advance cashew_last_ts immediately when user taps Send link
+  const handleMarkBatchSent = async () => {
+    if (!spreadsheetId || !accessToken || !batchPreview) return;
+    const readableTs = formatReadablePointer(batchPreview.batchLastTs);
+    setBatchPreview(null);
+    const nextCfg = { ...config, cashew_last_ts: readableTs };
+    setConfig(nextCfg);
+    onAppConfigChange?.(nextCfg);
+    try {
+      await saveAppConfigValue(spreadsheetId, 'cashew_last_ts', readableTs, accessToken);
+    } catch (err: any) {
+      console.error('Failed to update cashew_last_ts:', err);
+      showToast(err.message || 'Failed to save cashew_last_ts.', 'error');
     }
   };
 
@@ -587,16 +706,13 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
               <ArrowLeft className="w-5 h-5" />
             </button>
           )}
-          <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center shrink-0">
-            <FileCode2 className="w-5 h-5 text-indigo-400" />
+          <div className="w-10 h-10 rounded-lg bg-slate-800/80 border border-slate-700 flex items-center justify-center shrink-0">
+            <Wallet className="w-5 h-5 text-indigo-400" />
           </div>
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-white tracking-tight truncate">
-              Category Mapper
+              Payee Hub
             </h2>
-            <p className="text-xs text-slate-400 truncate">
-              Google Sheets vendor dictionary
-            </p>
           </div>
         </div>
       </div>
@@ -645,10 +761,10 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center space-x-3 min-w-0">
                 <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
                     isDirty
-                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                      ? 'bg-amber-500/10 border-amber-500/40 text-amber-400'
+                      : 'bg-slate-800/80 border-slate-700 text-emerald-400'
                   }`}
                 >
                   <FileText className="w-4.5 h-4.5" />
@@ -656,7 +772,7 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
 
                 <div className="min-w-0">
                   <span className="text-sm sm:text-base font-bold text-white truncate block">
-                    CategoryMapper
+                    Payee Registry
                   </span>
 
                   <div className="flex items-center space-x-2 text-[11px] font-medium mt-0.5">
@@ -679,19 +795,75 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
                 type="button"
                 onClick={handleSaveToSheet}
                 disabled={isSaving}
-                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95 shrink-0 ml-auto shadow-sm disabled:opacity-60 ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer active:scale-95 shrink-0 ml-auto shadow-sm disabled:opacity-60 ${
                   isDirty
                     ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-600/30 ring-1 ring-amber-400/60'
                     : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/20'
                 }`}
               >
-                {isSaving ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>{isSaving ? 'Saving...' : 'Save'}</span>
+                {isSaving ? 'Saving...' : 'Save'}
               </button>
+            </div>
+          </div>
+
+          {/* Compact 2-Column Sync Strip (Gmail -> Mapper | Push to Cashew) */}
+          <div className="grid grid-cols-2 gap-2.5">
+            {/* Tile 1: Sync Gmail -> Mapper */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 shadow-sm flex flex-col justify-between gap-2.5">
+              <div className="flex items-center justify-between gap-1 min-w-0">
+                <div className="flex items-center space-x-1.5 text-indigo-400 shrink-0">
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-xs font-bold text-white">Gmail</span>
+                </div>
+                <span className="text-[10px] text-slate-400 truncate">
+                  {formatPointerDisplay(config.mapper_last_ts)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncGmailToMapper}
+                disabled={isSyncingMapper}
+                className="w-full py-1.5 px-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold rounded-lg transition-all cursor-pointer active:scale-95"
+              >
+                <span>{isSyncingMapper ? 'Syncing...' : 'Sync Registry'}</span>
+              </button>
+            </div>
+
+            {/* Tile 2: Push to Cashew */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 shadow-sm flex flex-col justify-between gap-2.5">
+              <div className="flex items-center justify-between gap-1 min-w-0">
+                <div className="flex items-center space-x-1.5 text-emerald-400 shrink-0">
+                  <Send className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-xs font-bold text-white">Cashew</span>
+                </div>
+                <span className="text-[10px] text-slate-400 truncate">
+                  {batchPreview && batchPreview.batchCount > 0
+                    ? `${batchPreview.batchCount} ready${
+                        batchPreview.remainingCount > 0 ? ` (+${batchPreview.remainingCount})` : ''
+                      }`
+                    : formatPointerDisplay(config.cashew_last_ts)}
+                </span>
+              </div>
+              {batchPreview && batchPreview.batchCount > 0 && batchPreview.url ? (
+                <a
+                  href={batchPreview.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={handleMarkBatchSent}
+                  className="w-full py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center justify-center"
+                >
+                  Send {batchPreview.batchCount}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handlePrepareCashewBatch}
+                  disabled={isSyncingCashew}
+                  className="w-full py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold rounded-lg transition-all cursor-pointer active:scale-95"
+                >
+                  {isSyncingCashew ? 'Checking...' : 'Sync Cashew'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -700,7 +872,7 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('mapped')}
-              className={`flex-1 flex items-center justify-center space-x-1.5 py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
+              className={`flex-1 flex items-center justify-center space-x-1.5 py-2.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
                 activeTab === 'mapped'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
@@ -716,7 +888,7 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('inbox')}
-              className={`flex-1 flex items-center justify-center space-x-1.5 py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
+              className={`flex-1 flex items-center justify-center space-x-1.5 py-2.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
                 activeTab === 'inbox'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
@@ -732,7 +904,7 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('prune')}
-              className={`flex-1 flex items-center justify-center space-x-1.5 py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
+              className={`flex-1 flex items-center justify-center space-x-1.5 py-2.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
                 activeTab === 'prune'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white hover:bg-slate-800/40'

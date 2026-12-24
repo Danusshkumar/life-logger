@@ -160,7 +160,6 @@ export const YearVisualsView: React.FC<YearVisualsViewProps> = ({
           </div>
           <div>
             <h2 className="text-base font-bold text-white">Year Visuals ({selectedYear})</h2>
-            <p className="text-xs text-slate-400">360° Tag Share & Activity Analytics</p>
           </div>
         </div>
       </div>

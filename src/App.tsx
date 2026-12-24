@@ -8,7 +8,6 @@ import { DocsView } from './components/DocsView';
 import { TagsView } from './components/TagsView';
 import { YearVisualsView } from './components/YearVisualsView';
 import { CategoryMapperView } from './components/CategoryMapperView';
-import { CashewSyncView } from './components/CashewSyncView';
 import { ErrorModal } from './components/ErrorModal';
 import type { AppConfig, LogEntry, Tag } from './types';
 import { extractSpreadsheetId } from './utils/urlParser';
@@ -36,7 +35,7 @@ import { Calendar, History, BookOpen, AlertTriangle } from 'lucide-react';
 import { FloatingAiButton } from './components/FloatingAiButton';
 import { DailyQuote } from './components/DailyQuote';
 
-type TabType = 'log' | 'history' | 'docs' | 'tags' | 'visuals' | 'mapper' | 'cashew-sync';
+type TabType = 'log' | 'history' | 'docs' | 'tags' | 'visuals' | 'mapper';
 
 const TAB_HASH_MAP: Record<TabType, string> = {
   log: '#/',
@@ -45,7 +44,6 @@ const TAB_HASH_MAP: Record<TabType, string> = {
   tags: '#/tags',
   visuals: '#/visuals',
   mapper: '#/mapper',
-  'cashew-sync': '#/cashew-sync',
 };
 
 const getTabFromHash = (): TabType => {
@@ -54,8 +52,7 @@ const getTabFromHash = (): TabType => {
   if (hash.startsWith('#/timeline') || hash.includes('history')) return 'history';
   if (hash.startsWith('#/tags') || hash.includes('tag')) return 'tags';
   if (hash.startsWith('#/visuals') || hash.includes('visual')) return 'visuals';
-  if (hash.startsWith('#/cashew-sync')) return 'cashew-sync';
-  if (hash.startsWith('#/mapper') || hash.includes('mapper')) return 'mapper';
+  if (hash.startsWith('#/cashew-sync') || hash.startsWith('#/mapper') || hash.includes('mapper')) return 'mapper';
   if (hash.startsWith('#/hub') || hash.includes('guide') || hash.includes('doc') || hash.includes('setting')) return 'docs';
   return 'log';
 };
@@ -531,7 +528,7 @@ export default function App() {
             userProfile={userProfile}
             onOpenTagManager={() => navigateToTab('tags')}
             onOpenVisuals={() => navigateToTab('visuals')}
-            onOpenMapper={() => navigateToTab('cashew-sync')}
+            onOpenMapper={() => navigateToTab('mapper')}
             onYearChange={handleYearChange}
             onSaveConfig={handleSaveConfig}
           />
@@ -559,24 +556,14 @@ export default function App() {
           />
         )}
 
-        {/* Tab 6: Cashew Sync Dashboard */}
-        {activeTab === 'cashew-sync' && (
-          <CashewSyncView
-            spreadsheetId={config.spreadsheetId}
-            accessToken={accessToken}
-            appConfig={appConfig}
-            onOpenMapper={() => navigateToTab('mapper')}
-            onBack={() => navigateToTab('docs')}
-            showToast={showToast}
-          />
-        )}
-
-        {/* Tab 7: Category Mapper (Google Sheet Sync) */}
+        {/* Tab 6: Vendor Editor (Category Mapper + Gmail & Cashew Sync) */}
         {activeTab === 'mapper' && (
           <CategoryMapperView
             spreadsheetId={config.spreadsheetId}
             accessToken={accessToken}
-            onBack={() => navigateToTab('cashew-sync')}
+            appConfig={appConfig}
+            onAppConfigChange={setAppConfig}
+            onBack={() => navigateToTab('docs')}
             showToast={showToast}
           />
         )}
@@ -628,12 +615,12 @@ export default function App() {
           <button
             onClick={() => navigateToTab('docs')}
             className={`flex flex-col items-center justify-center py-2 rounded-2xl transition-all cursor-pointer ${
-              activeTab === 'docs' || activeTab === 'tags' || activeTab === 'visuals' || activeTab === 'mapper' || activeTab === 'cashew-sync'
+              activeTab === 'docs' || activeTab === 'tags' || activeTab === 'visuals' || activeTab === 'mapper'
                 ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-bold shadow-sm'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
             }`}
           >
-            <BookOpen className={`w-5 h-5 mb-1 ${activeTab === 'docs' || activeTab === 'tags' || activeTab === 'visuals' || activeTab === 'mapper' || activeTab === 'cashew-sync' ? 'text-indigo-400' : ''}`} />
+            <BookOpen className={`w-5 h-5 mb-1 ${activeTab === 'docs' || activeTab === 'tags' || activeTab === 'visuals' || activeTab === 'mapper' ? 'text-indigo-400' : ''}`} />
             <span className="text-xs font-semibold tracking-tight">Hub</span>
           </button>
         </div>
