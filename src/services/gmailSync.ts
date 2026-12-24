@@ -177,18 +177,27 @@ const fetchLabeledMessagesAfter = async (
   } while (pageToken);
 
   const detailed: Array<{ id: string; internalDateMs: number; body: string }> = [];
-  for (const id of messageIds) {
-    const msgRes = await fetch(`${GMAIL_API_BASE}/messages/${id}?format=full`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
+  const CHUNK_SIZE = 10;
+  for (let i = 0; i < messageIds.length; i += CHUNK_SIZE) {
+    const chunk = messageIds.slice(i, i + CHUNK_SIZE);
+    const results = await Promise.all(
+      chunk.map(async (id) => {
+        const msgRes = await fetch(`${GMAIL_API_BASE}/messages/${id}?format=full`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!msgRes.ok) return null;
+
+        const msg = await msgRes.json();
+        const internalDateMs = Number(msg.internalDate) || 0;
+        if (internalDateMs <= afterTsMs) return null;
+
+        const body = extractEmailBody(msg.payload);
+        return { id, internalDateMs, body };
+      })
+    );
+    results.forEach((item) => {
+      if (item) detailed.push(item);
     });
-    if (!msgRes.ok) continue;
-
-    const msg = await msgRes.json();
-    const internalDateMs = Number(msg.internalDate) || 0;
-    if (internalDateMs <= afterTsMs) continue;
-
-    const body = extractEmailBody(msg.payload);
-    detailed.push({ id, internalDateMs, body });
   }
 
   detailed.sort((a, b) => a.internalDateMs - b.internalDateMs);

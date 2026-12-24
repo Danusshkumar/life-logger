@@ -41,8 +41,26 @@ export const parseTagsString = (tagsStr: string): string[] => {
     .filter(Boolean);
 };
 
-// Fetch Workbook Metadata
-export const fetchWorkbookMetadata = async (spreadsheetId: string, token: string) => {
+const tabsCache = new Map<string, { titles: string[]; fetchedAt: number }>();
+const validatedSheetsCache = new Set<string>();
+const TABS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export const clearSheetsSessionCache = () => {
+  tabsCache.clear();
+  validatedSheetsCache.clear();
+};
+
+// Fetch Workbook Metadata (cached in memory for 5 min to avoid redundant quota reads)
+export const fetchWorkbookMetadata = async (
+  spreadsheetId: string,
+  token: string,
+  forceRefresh = false
+) => {
+  const cached = tabsCache.get(spreadsheetId);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < TABS_CACHE_TTL_MS) {
+    return cached.titles;
+  }
+
   const response = await fetch(`${BASE_URL}/${spreadsheetId}?fields=sheets.properties.title`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -54,6 +72,7 @@ export const fetchWorkbookMetadata = async (spreadsheetId: string, token: string
 
   const data = await response.json();
   const titles: string[] = (data.sheets || []).map((s: any) => s.properties?.title || '');
+  tabsCache.set(spreadsheetId, { titles, fetchedAt: Date.now() });
   return titles;
 };
 
@@ -83,6 +102,7 @@ export const ensureYearSheetExists = async (spreadsheetId: string, sheetYear: st
       const err = await addSheetRes.json();
       throw new Error(`Failed to auto-create sheet tab '${sheetYear}': ${err.error?.message || ''}`);
     }
+    tabsCache.delete(spreadsheetId);
 
     const yearMatch = sheetYear.match(/\d{4}/);
     const year = yearMatch ? parseInt(yearMatch[0], 10) : new Date().getFullYear();
@@ -114,7 +134,17 @@ export const ensureYearSheetExists = async (spreadsheetId: string, sheetYear: st
 };
 
 // Validate Row 1 Headers and complete chronological date sequence in LifeLogger_YYYY
-export const validateSheetHeaders = async (spreadsheetId: string, sheetYear: string, token: string) => {
+export const validateSheetHeaders = async (
+  spreadsheetId: string,
+  sheetYear: string,
+  token: string,
+  forceValidate = false
+) => {
+  const cacheKey = `${spreadsheetId}:${sheetYear}`;
+  if (!forceValidate && validatedSheetsCache.has(cacheKey)) {
+    return;
+  }
+
   // Fetch Row 1 headers AND column A dates to verify complete calendar continuity
   const range = encodeURIComponent(`'${sheetYear}'!A1:C370`);
   const response = await fetch(`${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`, {
@@ -175,6 +205,8 @@ export const validateSheetHeaders = async (spreadsheetId: string, sheetYear: str
       }
     }
   }
+
+  validatedSheetsCache.add(cacheKey);
 };
 
 // FETCH LIVE TAGS FROM GOOGLE SHEETS 'TagsMaster' TAB DIRECTLY (No headers - Reads A1:C200)
@@ -471,14 +503,6 @@ export const fetchCategoryMapper = async (
   spreadsheetId: string,
   token: string
 ): Promise<CategoryMapperData> => {
-  const existingTabs = await fetchWorkbookMetadata(spreadsheetId, token);
-  if (!existingTabs.includes(CATEGORY_MAPPER_TAB)) {
-    throw new ConventionError(
-      `Missing '${CATEGORY_MAPPER_TAB}' sheet tab!`,
-      `Please create a tab named '${CATEGORY_MAPPER_TAB}' manually with Row 1 headers: ${CATEGORY_MAPPER_HEADERS.join(' | ')}`
-    );
-  }
-
   const range = encodeURIComponent(`'${CATEGORY_MAPPER_TAB}'!A1:G2000`);
   const response = await fetch(
     `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`,
@@ -489,7 +513,14 @@ export const fetchCategoryMapper = async (
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(err.error?.message || `Failed to read '${CATEGORY_MAPPER_TAB}' sheet.`);
+    const msg = err.error?.message || '';
+    if (response.status === 400 || msg.includes('Unable to parse range')) {
+      throw new ConventionError(
+        `Missing '${CATEGORY_MAPPER_TAB}' sheet tab!`,
+        `Please create a tab named '${CATEGORY_MAPPER_TAB}' manually with Row 1 headers: ${CATEGORY_MAPPER_HEADERS.join(' | ')}`
+      );
+    }
+    throw new Error(msg || `Failed to read '${CATEGORY_MAPPER_TAB}' sheet.`);
   }
 
   const data = await response.json();
@@ -535,14 +566,6 @@ export const saveCategoryMapper = async (
   mapperData: CategoryMapperData,
   token: string
 ): Promise<void> => {
-  const existingTabs = await fetchWorkbookMetadata(spreadsheetId, token);
-  if (!existingTabs.includes(CATEGORY_MAPPER_TAB)) {
-    throw new ConventionError(
-      `Missing '${CATEGORY_MAPPER_TAB}' sheet tab!`,
-      `Please create a tab named '${CATEGORY_MAPPER_TAB}' manually with Row 1 headers: ${CATEGORY_MAPPER_HEADERS.join(' | ')}`
-    );
-  }
-
   const clearRange = encodeURIComponent(`'${CATEGORY_MAPPER_TAB}'!A2:G2000`);
   const clearRes = await fetch(`${BASE_URL}/${spreadsheetId}/values/${clearRange}:clear`, {
     method: 'POST',
@@ -554,7 +577,14 @@ export const saveCategoryMapper = async (
 
   if (!clearRes.ok) {
     const err = await clearRes.json().catch(() => ({}));
-    throw new Error(err.error?.message || `Failed to clear '${CATEGORY_MAPPER_TAB}' rows.`);
+    const msg = err.error?.message || '';
+    if (clearRes.status === 400 || msg.includes('Unable to parse range')) {
+      throw new ConventionError(
+        `Missing '${CATEGORY_MAPPER_TAB}' sheet tab!`,
+        `Please create a tab named '${CATEGORY_MAPPER_TAB}' manually with Row 1 headers: ${CATEGORY_MAPPER_HEADERS.join(' | ')}`
+      );
+    }
+    throw new Error(msg || `Failed to clear '${CATEGORY_MAPPER_TAB}' rows.`);
   }
 
   const entries = Object.entries(mapperData);
@@ -597,14 +627,6 @@ export const fetchAppConfig = async (
   spreadsheetId: string,
   token: string
 ): Promise<Record<string, string>> => {
-  const existingTabs = await fetchWorkbookMetadata(spreadsheetId, token);
-  if (!existingTabs.includes(APP_CONFIG_TAB)) {
-    throw new ConventionError(
-      `Missing '${APP_CONFIG_TAB}' sheet tab!`,
-      `Please create a tab named '${APP_CONFIG_TAB}' manually with Row 1 headers: ${APP_CONFIG_HEADERS.join(' | ')}`
-    );
-  }
-
   const range = encodeURIComponent(`'${APP_CONFIG_TAB}'!A1:B200`);
   const response = await fetch(
     `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`,
@@ -615,7 +637,14 @@ export const fetchAppConfig = async (
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(err.error?.message || `Failed to read '${APP_CONFIG_TAB}' sheet.`);
+    const msg = err.error?.message || '';
+    if (response.status === 400 || msg.includes('Unable to parse range')) {
+      throw new ConventionError(
+        `Missing '${APP_CONFIG_TAB}' sheet tab!`,
+        `Please create a tab named '${APP_CONFIG_TAB}' manually with Row 1 headers: ${APP_CONFIG_HEADERS.join(' | ')}`
+      );
+    }
+    throw new Error(msg || `Failed to read '${APP_CONFIG_TAB}' sheet.`);
   }
 
   const data = await response.json();

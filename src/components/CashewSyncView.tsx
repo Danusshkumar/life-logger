@@ -61,43 +61,49 @@ export const CashewSyncView: React.FC<CashewSyncViewProps> = ({
   const [isSyncingCashew, setIsSyncingCashew] = useState<boolean>(false);
   const [batchPreview, setBatchPreview] = useState<CashewBatchPreview | null>(null);
 
-  const loadDashboardData = useCallback(async () => {
-    if (!spreadsheetId || !accessToken) {
-      setLoadError(
-        !accessToken
-          ? 'Sign in with Google to load your sync status.'
-          : 'Configure your Google Spreadsheet ID in Hub.'
-      );
-      return;
-    }
+  const loadDashboardData = useCallback(
+    async (refreshConfig = false) => {
+      if (!spreadsheetId || !accessToken) {
+        setLoadError(
+          !accessToken
+            ? 'Sign in with Google to load your sync status.'
+            : 'Configure your Google Spreadsheet ID in Hub.'
+        );
+        return;
+      }
 
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const [mapperData, latestConfig] = await Promise.all([
-        fetchCategoryMapper(spreadsheetId, accessToken),
-        fetchAppConfig(spreadsheetId, accessToken).catch(() => initialConfig),
-      ]);
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const hasInitialConfig = Object.keys(initialConfig).length > 0;
+        const [mapperData, latestConfig] = await Promise.all([
+          fetchCategoryMapper(spreadsheetId, accessToken),
+          refreshConfig || !hasInitialConfig
+            ? fetchAppConfig(spreadsheetId, accessToken).catch(() => initialConfig)
+            : Promise.resolve(initialConfig),
+        ]);
 
-      let mapped = 0;
-      let inbox = 0;
-      Object.values(mapperData).forEach((entry) => {
-        if (entry.is_indexed) mapped++;
-        else inbox++;
-      });
+        let mapped = 0;
+        let inbox = 0;
+        Object.values(mapperData).forEach((entry) => {
+          if (entry.is_indexed) mapped++;
+          else inbox++;
+        });
 
-      setMappedCount(mapped);
-      setInboxCount(inbox);
-      setConfig(latestConfig);
-    } catch (err: any) {
-      setLoadError(err.message || 'Failed to load sync dashboard.');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [spreadsheetId, accessToken, initialConfig]);
+        setMappedCount(mapped);
+        setInboxCount(inbox);
+        setConfig(latestConfig);
+      } catch (err: any) {
+        setLoadError(err.message || 'Failed to load sync dashboard.');
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [spreadsheetId, accessToken, initialConfig]
+  );
 
   useEffect(() => {
-    loadDashboardData();
+    loadDashboardData(false);
   }, [loadDashboardData]);
 
   const handleSyncGmailToMapper = async () => {
@@ -111,7 +117,7 @@ export const CashewSyncView: React.FC<CashewSyncViewProps> = ({
       );
       const readableTs = formatReadablePointer(result.newLastTs);
       setConfig((prev) => ({ ...prev, mapper_last_ts: readableTs }));
-      await loadDashboardData();
+      await loadDashboardData(true);
 
       if (result.parsedTransactions === 0) {
         showToast('No new transactions found for Category Mapper.', 'success');
@@ -202,7 +208,7 @@ export const CashewSyncView: React.FC<CashewSyncViewProps> = ({
 
         <button
           type="button"
-          onClick={loadDashboardData}
+          onClick={() => loadDashboardData(true)}
           disabled={isLoading}
           title="Refresh status"
           className="p-2 text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-xl transition-all cursor-pointer active:scale-95 disabled:opacity-50 shrink-0"

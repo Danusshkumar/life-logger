@@ -28,6 +28,7 @@ import {
   appendTagToMaster,
   updateAllTagsInMaster,
   fetchAppConfig,
+  clearSheetsSessionCache,
   ConventionError,
 } from './services/googleSheets';
 import { Calendar, History, BookOpen, AlertTriangle } from 'lucide-react';
@@ -646,7 +647,10 @@ export default function App() {
           details={errorModal.details}
           onClose={() => setErrorModal(null)}
           onOpenDocs={() => navigateToTab('docs')}
-          onRetry={loadSheetData}
+          onRetry={() => {
+            clearSheetsSessionCache();
+            loadSheetData();
+          }}
         />
       )}
 
