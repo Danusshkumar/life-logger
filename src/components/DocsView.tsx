@@ -179,10 +179,10 @@ export const DocsView: React.FC<DocsViewProps> = ({
               </div>
               <div>
                 <h3 className="font-bold text-sm text-white group-hover:text-indigo-300 transition-colors">
-                  Category Mapper
+                  Cashew Sync &amp; Mapper
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Automate notification vendor to category dictionary
+                  Sync Gmail alerts, vendor dictionary &amp; Cashew batches
                 </p>
               </div>
             </div>

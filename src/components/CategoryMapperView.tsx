@@ -34,13 +34,46 @@ type SortOption = 'frequency' | 'last_seen' | 'name';
 type SortDirection = 'desc' | 'asc';
 type PruneTarget = 'all' | 'unindexed' | 'indexed';
 
-const getRelativeDaysText = (dateString: string): string => {
-  if (!dateString) return 'Never';
+const getDaysAgo = (dateString: string): number | null => {
+  if (!dateString) return null;
+  const match = dateString.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  let pastMidnight: number;
+  if (match) {
+    pastMidnight = new Date(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3])
+    ).getTime();
+  } else {
+    const parsed = new Date(dateString);
+    if (isNaN(parsed.getTime())) return null;
+    pastMidnight = new Date(
+      parsed.getFullYear(),
+      parsed.getMonth(),
+      parsed.getDate()
+    ).getTime();
+  }
   const now = new Date();
-  const past = new Date(dateString);
-  const diffTime = now.getTime() - past.getTime();
-  const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+  const todayMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime();
+  return Math.round((todayMidnight - pastMidnight) / (1000 * 60 * 60 * 24));
+};
 
+const formatDisplayDate = (dateString: string): string => {
+  if (!dateString) return 'Never';
+  const match = dateString.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    return `${match[3]}-${match[2]}-${match[1]}`;
+  }
+  return dateString;
+};
+
+const getRelativeDaysText = (dateString: string): string => {
+  const diffDays = getDaysAgo(dateString);
+  if (diffDays === null) return 'Never';
   if (diffDays <= 0) return 'Today';
   if (diffDays === 1) return 'Yesterday';
   if (diffDays < 30) return `${diffDays}d ago`;
@@ -343,7 +376,6 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
       .sort(sorter);
 
     // Tab 3 Prune matching list
-    const now = new Date().getTime();
     const pruneList = Object.entries(data)
       .filter(([vendor, mapping]) => {
         if (pruneTarget === 'unindexed' && mapping.is_indexed) return false;
@@ -354,10 +386,8 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
         }
 
         if (pruneOlderThanDays > 0) {
-          if (!mapping.last_seen) return false;
-          const past = new Date(mapping.last_seen).getTime();
-          const diffDays = Math.floor((now - past) / (1000 * 60 * 60 * 24));
-          if (diffDays < pruneOlderThanDays) return false;
+          const diffDays = getDaysAgo(mapping.last_seen);
+          if (diffDays === null || diffDays < pruneOlderThanDays) return false;
         }
 
         if (!query) return true;
@@ -536,7 +566,7 @@ export const CategoryMapperView: React.FC<CategoryMapperViewProps> = ({
             <span className="text-slate-500">frequency</span>
           </div>
           <div className="text-slate-400">
-            Last: <span className="text-slate-300 font-semibold">{mapping.last_seen || 'Never'}</span> ({getRelativeDaysText(mapping.last_seen)})
+            Last: <span className="text-slate-300 font-semibold">{formatDisplayDate(mapping.last_seen)}</span> ({getRelativeDaysText(mapping.last_seen)})
           </div>
         </div>
       </div>

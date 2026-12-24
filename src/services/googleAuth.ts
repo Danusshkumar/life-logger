@@ -9,6 +9,9 @@ export interface OAuthToken {
   expires_in: number;
 }
 
+const OAUTH_SCOPES =
+  'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
+
 let tokenClient: any = null;
 
 const AUTO_AUTH_KEY = 'life_logger_auto_auth';
@@ -21,7 +24,7 @@ export const initGoogleAuth = (clientId: string, onTokenReceived: (token: string
     if (google && google.accounts && google.accounts.oauth2) {
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: clientId,
-        scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
+        scope: OAUTH_SCOPES,
         callback: (response: any) => {
           if (response.error) {
             console.error('OAuth Error:', response.error);
@@ -91,7 +94,7 @@ export const requestGoogleLogin = (clientId?: string, onTokenReceived?: (token: 
     if (google && google.accounts && google.accounts.oauth2 && clientId) {
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: clientId,
-        scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
+        scope: OAUTH_SCOPES,
         callback: (response: any) => {
           if (response.access_token) {
             const expiresIn = response.expires_in || 3600;

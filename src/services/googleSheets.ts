@@ -117,7 +117,7 @@ export const ensureYearSheetExists = async (spreadsheetId: string, sheetYear: st
 export const validateSheetHeaders = async (spreadsheetId: string, sheetYear: string, token: string) => {
   // Fetch Row 1 headers AND column A dates to verify complete calendar continuity
   const range = encodeURIComponent(`'${sheetYear}'!A1:C370`);
-  const response = await fetch(`${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`, {
+  const response = await fetch(`${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`, {
     headers: { Authorization: `Bearer ${token}` },
   });
 
@@ -308,18 +308,18 @@ export const normalizeDateString = (input: any): string => {
     return `${y}-${m}-${d}`;
   }
 
-  // 3. M/D/YYYY or MM/DD/YYYY or D/M/YYYY or DD/MM/YYYY (Year at end: 4 digits)
-  const mdyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
-  if (mdyMatch) {
-    const p1 = parseInt(mdyMatch[1], 10);
-    const p2 = parseInt(mdyMatch[2], 10);
-    const y = mdyMatch[3];
+  // 3. D/M/YYYY or DD/MM/YYYY (or M/D/YYYY if second part > 12)
+  const dmyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+  if (dmyMatch) {
+    const p1 = parseInt(dmyMatch[1], 10);
+    const p2 = parseInt(dmyMatch[2], 10);
+    const y = dmyMatch[3];
 
-    let month = p1;
-    let day = p2;
-    if (p1 > 12 && p2 <= 12) {
-      day = p1;
-      month = p2;
+    let day = p1;
+    let month = p2;
+    if (p2 > 12 && p1 <= 12) {
+      month = p1;
+      day = p2;
     }
     const m = String(month).padStart(2, '0');
     const d = String(day).padStart(2, '0');
@@ -345,7 +345,7 @@ export const fetchLogEntries = async (spreadsheetId: string, sheetYear: string, 
     await validateSheetHeaders(spreadsheetId, sheetYear, token);
 
     const range = encodeURIComponent(`'${sheetYear}'!A2:C370`);
-    const response = await fetch(`${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`, {
+    const response = await fetch(`${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`, {
       headers: { Authorization: `Bearer ${token}` },
     });
 
@@ -394,7 +394,7 @@ export const updateLogEntry = async (
     await validateSheetHeaders(spreadsheetId, sheetYear, token);
 
     const fetchRange = encodeURIComponent(`'${sheetYear}'!A2:C370`);
-    const fetchRes = await fetch(`${BASE_URL}/${spreadsheetId}/values/${fetchRange}?valueRenderOption=FORMATTED_VALUE`, {
+    const fetchRes = await fetch(`${BASE_URL}/${spreadsheetId}/values/${fetchRange}?valueRenderOption=UNFORMATTED_VALUE`, {
       headers: { Authorization: `Bearer ${token}` },
     });
 
@@ -481,7 +481,7 @@ export const fetchCategoryMapper = async (
 
   const range = encodeURIComponent(`'${CATEGORY_MAPPER_TAB}'!A1:G2000`);
   const response = await fetch(
-    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
+    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`,
     {
       headers: { Authorization: `Bearer ${token}` },
     }
@@ -513,8 +513,8 @@ export const fetchCategoryMapper = async (
     const vendor = String(row[0] || '').trim();
     if (!vendor) continue;
 
-    const rawLastSeen = String(row[6] || '').trim();
-    const lastSeen = normalizeDateString(rawLastSeen) || rawLastSeen;
+    const rawLastSeen = row[6];
+    const lastSeen = normalizeDateString(rawLastSeen) || String(rawLastSeen || '').trim();
 
     result[vendor] = {
       is_indexed: parseBooleanCell(row[1]),
@@ -607,7 +607,7 @@ export const fetchAppConfig = async (
 
   const range = encodeURIComponent(`'${APP_CONFIG_TAB}'!A1:B200`);
   const response = await fetch(
-    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
+    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`,
     {
       headers: { Authorization: `Bearer ${token}` },
     }
@@ -636,4 +636,62 @@ export const fetchAppConfig = async (
     configMap[k] = String(rows[i][1] ?? '');
   }
   return configMap;
+};
+
+// Update only the two sync pointer timestamps ('mapper_last_ts' | 'cashew_last_ts') in 'AppConfig'
+export const saveAppConfigValue = async (
+  spreadsheetId: string,
+  key: 'mapper_last_ts' | 'cashew_last_ts',
+  value: string,
+  token: string
+): Promise<void> => {
+  const range = encodeURIComponent(`'${APP_CONFIG_TAB}'!A1:B200`);
+  const response = await fetch(
+    `${BASE_URL}/${spreadsheetId}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error?.message || `Failed to read '${APP_CONFIG_TAB}' sheet.`);
+  }
+
+  const data = await response.json();
+  const rows: any[][] = data.values || [];
+
+  let targetRow = -1;
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || '').trim() === key) {
+      targetRow = i + 1;
+      break;
+    }
+  }
+
+  if (targetRow === -1) {
+    throw new ConventionError(
+      `Missing '${key}' in '${APP_CONFIG_TAB}' sheet!`,
+      `Please add '${key}' manually to Column A in '${APP_CONFIG_TAB}'.`
+    );
+  }
+
+  const updateRange = encodeURIComponent(`'${APP_CONFIG_TAB}'!B${targetRow}`);
+  const updateRes = await fetch(
+    `${BASE_URL}/${spreadsheetId}/values/${updateRange}?valueInputOption=RAW`,
+    {
+      method: 'PUT',
+      keepalive: true,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: [[value]] }),
+    }
+  );
+
+  if (!updateRes.ok) {
+    const err = await updateRes.json().catch(() => ({}));
+    throw new Error(err.error?.message || `Failed to update '${key}' in '${APP_CONFIG_TAB}'.`);
+  }
 };
